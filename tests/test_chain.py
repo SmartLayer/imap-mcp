@@ -34,6 +34,7 @@ from courier.__main__ import (
     _split_chain_argv,
     app,
 )
+from courier.errors import FolderNotFound
 from courier.models import Email, EmailAddress, EmailContent
 
 runner = CliRunner()
@@ -549,6 +550,37 @@ def _patch_config(imap_name: str = "default"):
     )
     cfg = CourierConfig(imap_blocks={imap_name: block}, _default_imap=imap_name)
     return patch("courier.__main__.load_config", return_value=cfg)
+
+
+def test_read_missing_folder_reports_error_without_traceback():
+    client = MagicMock()
+    client.fetch_email.side_effect = FolderNotFound("Failed to select folder Missing")
+    with (
+        _patch_config(),
+        patch("courier.__main__._make_client", return_value=client),
+    ):
+        result = runner.invoke(app, ["read", "-f", "Missing", "-u", "42"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Failed to select folder Missing" in result.stderr
+    client.disconnect.assert_called_once()
+
+
+@pytest.mark.parametrize("links, expected_exit", [([], 1), (["https://example.org"], 0)])
+def test_links_exit_depends_on_any_uid_having_links(links, expected_exit):
+    client = MagicMock()
+    message = MagicMock()
+    message.extract_links.return_value = links
+    client.fetch_email.side_effect = [None, message]
+    with _patch_config(), patch("courier.__main__._make_client", return_value=client):
+        result = runner.invoke(app, ["links", "-f", "INBOX", "-u", "1", "-u", "2"])
+
+    assert result.exit_code == expected_exit
+    rows = json.loads(result.stdout)
+    assert rows[0]["links"] == []
+    assert rows[1]["links"] == links
+    client.disconnect.assert_called_once()
 
 
 def _patch_search_client(result=None):

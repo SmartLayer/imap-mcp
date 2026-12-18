@@ -30,9 +30,9 @@ from courier.errors import (
     AmbiguousMessageId,
     CourierError,
     FccUnresolved,
+    PermanentError,
     TransientError,
     WorldAsOfInvalid,
-    WorldBoundRefused,
 )
 from courier.imap_client import ImapClient
 from courier.logging_setup import setup_logging
@@ -535,7 +535,7 @@ def _fetch_email_result(
     """Fetch one email and return its JSON representation, or ``{"error": ...}``."""
     try:
         email_obj = client.fetch_email(uid, folder, no_cache=no_cache)
-    except WorldBoundRefused as exc:
+    except PermanentError as exc:
         return {"error": str(exc)}
     if not email_obj:
         return {"error": f"Email UID {uid} not found in {folder}"}
@@ -2286,7 +2286,7 @@ def read(
             assert folder is not None
             try:
                 email_obj = client.fetch_email_path(path, folder)
-            except WorldBoundRefused as exc:
+            except PermanentError as exc:
                 typer.echo(str(exc), err=True)
                 raise typer.Exit(1)
             if email_obj is None:
@@ -2816,6 +2816,8 @@ def links(
     try:
         results = extract_links_batch(client.fetch_email, folder, uids)
         _out(results)
+        if not any(row["links"] for row in results):
+            raise typer.Exit(1)
     finally:
         client.disconnect()
 
