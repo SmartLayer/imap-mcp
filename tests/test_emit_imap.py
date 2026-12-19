@@ -484,12 +484,6 @@ class TestRefusals:
         with pytest.raises(UntranslatableForBackend, match="control characters"):
             emission_of('subject:"evil\r\ntext"')
 
-    def test_unquotable_specials_refuse(self):
-        """imapclient sends a space-less paren value unquoted, which
-        would corrupt the command grammar on the wire."""
-        with pytest.raises(UntranslatableForBackend, match="unquoted"):
-            emission_of('subject:"(urgent)"')
-
     def test_specials_with_a_space_are_quoted_and_fine(self):
         assert criteria_of('subject:"(urgent) now"') == [
             b"SUBJECT",
@@ -542,6 +536,21 @@ def wire_of(criteria, charset):
 
 class TestWireBytes:
     """The emitted criteria survive imapclient's own normalisation."""
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ('subject:"(urgent)"', b"SUBJECT {8+}\r\n(urgent)"),
+            ("msgid:<a%b@example.com>", b"HEADER Message-ID {15+}\r\na%b@example.com"),
+            ("from:x*y", b"FROM {3+}\r\nx*y"),
+            ('subject:"a{b}"', b"SUBJECT {4+}\r\na{b}"),
+            ("-(subject:test from:x*y)", b"NOT (SUBJECT test FROM {3+}\r\nx*y ALL)"),
+        ],
+    )
+    def test_ascii_specials_travel_as_literals(self, query, expected):
+        emission = emission_of(query)
+        wire = wire_of(emission.criteria, emission.charset)
+        assert wire == b"wire1 UID SEARCH " + expected + b"\r\n"
 
     def test_ascii_query_sends_no_charset(self):
         emission = emission_of("from:alice subject:x")

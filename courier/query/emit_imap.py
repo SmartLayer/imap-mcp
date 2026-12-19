@@ -17,12 +17,8 @@ the first and last element of every nested list is ASCII: a key always
 leads, and when a non-ASCII value would trail a group the neutral
 ``ALL`` key is appended inside it (``ALL`` is the identity for AND).
 
-Values that imapclient would put on the wire unquoted and unprotected
-are refused rather than sent wrong: control characters always (a CR/LF
-inside an inline value would splice into the command), and the
-IMAP atom-specials ``( ) { } % *`` when nothing in the value triggers
-imapclient's quoting (it quotes only for backslash, double quote,
-space, or empty). Such values only arise from quoted phrases.
+Control characters are refused. ASCII values containing atom-specials
+that imapclient would leave unquoted are sent as literals.
 """
 
 from __future__ import annotations
@@ -31,6 +27,8 @@ import shlex
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import List, Optional, Union
+
+from imapclient.imapclient import _literal  # type: ignore[import-untyped]
 
 from courier.query.ast import (
     OP_IMAP,
@@ -169,7 +167,7 @@ def unprotected_by_imapclient(value: str) -> bool:
     non-ASCII value as a literal. Any other value goes out as a bare
     atom, which cannot carry the atom-specials ``( ) { } % *`` or a
     control character (RFC 3501 section 9), so a value holding one of
-    those has to be protected some other way, or refused.
+    those needs a literal unless rejected by the caller.
 
     Args:
         value: The value text.
@@ -185,14 +183,7 @@ def unprotected_by_imapclient(value: str) -> bool:
 
 
 def _check_value(operator: str, value: str) -> None:
-    """Refuse values imapclient cannot put on the wire safely.
-
-    Control characters are refused always: quoted strings cannot carry
-    them and an inline CR/LF would splice into the command. The
-    atom-specials ``( ) { } % *`` are refused only when the value is
-    ASCII and contains none of the characters that make imapclient
-    quote it (non-ASCII values travel as literals, which protect any
-    content).
+    """Refuse control characters even when the value would be a literal.
 
     Args:
         operator: The operator the value belongs to, for the message.
@@ -207,14 +198,6 @@ def _check_value(operator: str, value: str) -> None:
             "the value contains control characters, which cannot be "
             "carried in an IMAP search string",
             "Remove the control characters from the search text.",
-        )
-    if unprotected_by_imapclient(value):
-        raise _refuse(
-            operator,
-            "the IMAP client library would send this value unquoted, and "
-            "its special characters would corrupt the command",
-            "Add a space to the quoted text, drop the special characters, "
-            "or search the local cache or a Gmail account.",
         )
 
 
@@ -232,15 +215,16 @@ def _encode(operator: str, value: str) -> bytes:
         UntranslatableForBackend: When the value cannot be transmitted.
     """
     _check_value(operator, value)
-    return value.encode("utf-8")
+    encoded = value.encode("utf-8")
+    return _literal(encoded) if unprotected_by_imapclient(value) else encoded
 
 
 def _group(keys: List[_Key]) -> List[Atom]:
     """Fold search keys into one nested (parenthesized) criteria list.
 
     imapclient appends the closing paren onto the group's last element,
-    which corrupts a trailing 8-bit literal, so when the last atom is a
-    non-ASCII bytes value the neutral ``ALL`` key is appended inside
+    which corrupts a trailing literal, so for both explicit and
+    non-ASCII literals the neutral ``ALL`` key is appended inside
     the group. The first element is always an ASCII key already.
 
     Args:
@@ -253,7 +237,7 @@ def _group(keys: List[_Key]) -> List[Atom]:
     for key in keys:
         atoms.extend(key)
     last = atoms[-1]
-    if isinstance(last, bytes) and not last.isascii():
+    if isinstance(last, _literal) or (isinstance(last, bytes) and not last.isascii()):
         atoms.append(b"ALL")
     return atoms
 
